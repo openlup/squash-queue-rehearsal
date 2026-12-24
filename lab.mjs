@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync,writeFileSync } from 'node:fs';
 import { env } from 'node:process';
-import { captureSquashSource, readSquashSource, verifySquashReview } from './merge-queue-source.mjs';
+import { PendingSquashEvidence, captureSquashSource, readSquashSource, verifySquashReview } from './merge-queue-source.mjs';
 import assert from 'node:assert/strict';
 const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
 const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim();
@@ -37,6 +37,9 @@ if(env.GITHUB_EVENT_NAME==='workflow_run'){
    assert.deepEqual(await observe(),a);
    console.log('Live source and reconstructed tree verified',a.number,a.group);
  }
- await verifySquashReview({api,env,group,pr,tree,reconstruct});
+ for(let n=0;;n++){
+   try{await verifySquashReview({api,env,group,pr,tree,reconstruct});break;}
+   catch(e){if(!(e instanceof PendingSquashEvidence)||n>=4||env.GITHUB_RUN_ATTEMPT!=='1')throw e;await new Promise(r=>setTimeout(r,5000));}
+ }
  console.log('Verified proof',env.GITHUB_RUN_ATTEMPT,pr.head.sha,group.head_sha);
 }

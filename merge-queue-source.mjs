@@ -76,10 +76,16 @@ export async function captureSquashSource({ event, env, graphql, rules }) {
   return { version: 1, producer: Number(env.GITHUB_RUN_ID), revision: env.GITHUB_SHA, run: run.id, binding };
 }
 
+// Only these two publication races are retriable. Never retry malformed or conflicting evidence.
+export class PendingSquashEvidence extends Error {}
+
 export async function readSquashRecord({ get, number, base, head, runId }) {
   check(id(number) && sha(base) && sha(head), 'group identity');
   const name = `queue-source-${head}`;
   const listing = await get(`${root}/actions/artifacts?name=${name}&per_page=100`);
+  if (listing?.total_count === 0 && Array.isArray(listing.artifacts) && !listing.artifacts.length) {
+    throw new PendingSquashEvidence('waiting for the original Queue Handoff source record');
+  }
   const artifact = listing?.artifacts?.[0];
   const owner = artifact?.workflow_run;
   check(listing?.total_count === 1 && listing.artifacts?.length === 1 && id(artifact?.id)
@@ -90,8 +96,11 @@ export async function readSquashRecord({ get, number, base, head, runId }) {
   check(producer?.id === owner.id && producer.run_attempt === 1 && producer.event === 'workflow_run'
     && producer.workflow_id === 466703444 && producer.path === '.github/workflows/entry.yml'
     && producer.head_branch === 'main' && producer.head_sha === owner.head_sha && repository(producer.repository)
-    && producer.head_repository?.id === repoId && producer.status === 'completed' && producer.conclusion === 'success',
-  'trusted main observer');
+    && producer.head_repository?.id === repoId, 'trusted main observer');
+  if (producer.status === 'in_progress' && producer.conclusion === null) {
+    throw new PendingSquashEvidence('waiting for the original Queue Handoff source job to finish');
+  }
+  check(producer.status === 'completed' && producer.conclusion === 'success', 'observer did not complete successfully');
   const zip = await get(`${root}/actions/artifacts/${artifact.id}/zip`);
   check(Buffer.isBuffer(zip) && zip.length === artifact.size_in_bytes
     && artifact.digest === 'sha256:' + createHash('sha256').update(zip).digest('hex'), 'artifact digest');
@@ -138,7 +147,10 @@ export async function verifySquashReview({ api, env, group, pr, tree, reconstruc
       const current = await graphql(`query{repository(owner:"openlup",name:"squash-queue-rehearsal"){nameWithOwner databaseId isPrivate
         pullRequest(number:${number}){mergeQueueEntry{id}}}}`);
       check(trusted(current), 'retest membership');
-      if (current.data.repository.pullRequest?.mergeQueueEntry === null) return removedSource({ graphql, binding });
+      if (current.data.repository.pullRequest?.mergeQueueEntry === null) {
+        check(attempt === 2, 'only one failed-group retest is supported');
+        return removedSource({ graphql, binding });
+      }
     }
     const live = await readSquashSource({ group, prNumber: number, sourceHead: pr.head.sha,
       sourceRef: pr.head.ref, checkoutTree: tree, graphql, rules: () => get(`${root}/rules/branches/main`) });
