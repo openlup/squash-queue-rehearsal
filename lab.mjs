@@ -1,0 +1,36 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync,writeFileSync } from 'node:fs';
+import { env } from 'node:process';
+import { captureSquashSource, readSquashSource, verifySquashReview } from './merge-queue-source.mjs';
+import assert from 'node:assert/strict';
+const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
+const git=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim();
+const gh=(...args)=>execFileSync('gh',['api',...args],{maxBuffer:2**21});
+const graphql=query=>JSON.parse(gh('graphql','-f','query='+query));
+const api={get:path=>path.startsWith('/graphql?query=')?graphql(decodeURIComponent(path.split('=')[1])):path.endsWith('/zip')?gh(path):JSON.parse(gh(path))};
+if(env.GITHUB_EVENT_NAME==='workflow_run'){
+ const g=api.get('/repos/'+env.GITHUB_REPOSITORY+'/commits/'+event.workflow_run.head_sha);
+ if(g.parents.length===2){console.log('MERGE control');process.exit(0);}
+ const record=await captureSquashSource({event,env,graphql});
+ writeFileSync('queue-source.json',JSON.stringify(record),{flag:'wx'});
+ console.log('Recorded',record.binding.number,record.binding.head,record.binding.group);
+}else{
+ const group=event.merge_group;
+ const number=Number(group.head_ref.match(/main\/pr-(\d+)-/)[1]);
+ const pr=api.get('/repos/'+env.GITHUB_REPOSITORY+'/pulls/'+number);
+ const parents=git('show','-s','--format=%P',group.head_sha).split(' ');
+ if(parents.length===2){assert.deepEqual(parents,[group.base_sha,pr.head.sha]);console.log('MERGE control passed');process.exit(0);}
+ assert.deepEqual(parents,[group.base_sha]);
+ const tree=git('rev-parse',group.head_sha+'^{tree}');
+ const reconstruct=()=>git('merge-tree','--write-tree','--no-messages',group.base_sha,pr.head.sha);
+ const observe=()=>readSquashSource({group,prNumber:number,sourceHead:pr.head.sha,sourceRef:pr.head.ref,checkoutTree:tree,graphql});
+ git('fetch','--no-tags','--no-write-fetch-head','origin',pr.head.sha);
+ if(env.GITHUB_RUN_ATTEMPT==='1'){
+   const a=await observe();
+   assert.equal(reconstruct(),tree);
+   assert.deepEqual(await observe(),a);
+   console.log('Live source and reconstructed tree verified',a.number,a.group);
+ }
+ await verifySquashReview({api,env,group,pr,tree,reconstruct});
+ console.log('Verified proof',env.GITHUB_RUN_ATTEMPT,pr.head.sha,group.head_sha);
+}
