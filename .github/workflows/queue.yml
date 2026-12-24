@@ -1,0 +1,25 @@
+name: Queue qualification
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  identity:
+    name: queue-proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Record synthetic event identities
+        shell: bash
+        run: |
+          set -eu
+          jq -c '{action,before,after,source:.pull_request.head.sha,pr:.number,group:(.merge_group|if . then {base_sha,base_ref,head_sha,head_ref,fields:keys} else null end)}' "$GITHUB_EVENT_PATH"
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            sleep 25
+            if jq -e '(.merge_group.head_commit.message // "") | contains("Fail once")' "$GITHUB_EVENT_PATH" >/dev/null && [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then exit 1; fi
+          fi
