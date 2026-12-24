@@ -15,13 +15,23 @@ const signed = commit => commit?.signature?.isValid === true && commit.signature
 const trusted = response => !response?.errors && response?.data?.repository?.databaseId === repoId
   && response.data.repository.nameWithOwner === repo && response.data.repository.isPrivate === false;
 
+// Repository.mergeQueue.configuration is unavailable to the read-only workflow
+// token. Read the effective main rules with the same permissions instead.
+export async function effectiveQueueMethod(rules) {
+  const values = await rules();
+  const queues = Array.isArray(values) ? values.filter(rule => rule?.type === 'merge_queue') : [];
+  const method = queues[0]?.parameters?.merge_method;
+  check(queues.length === 1 && ['MERGE', 'SQUASH'].includes(method), 'effective main queue rules');
+  return method;
+}
+
 // GitHub locks queued PR heads. Deletion evicts the entry. A rebuild can reuse
 // the entry ID but never the full tuple below. Do not infer identity from a tree.
-export async function readSquashSource({ group, prNumber, sourceHead, sourceRef, checkoutTree, graphql }) {
+export async function readSquashSource({ group, prNumber, sourceHead, sourceRef, checkoutTree, graphql, rules }) {
   check(id(prNumber) && sha(group?.head_sha) && sha(group.base_sha) && group.base_ref === 'refs/heads/main'
     && group.head_ref === `refs/heads/${branch(prNumber, group.base_sha)}`, 'queue ref or PR');
   const response = await graphql(`query{repository(owner:"openlup",name:"squash-queue-rehearsal"){
-    databaseId nameWithOwner isPrivate mergeQueue(branch:"main"){configuration{mergeMethod}}
+    databaseId nameWithOwner isPrivate
     pullRequest(number:${prNumber}){number state isDraft baseRefName headRefOid headRefName headRepository{databaseId}
       mergeQueueEntry{id enqueuedAt baseCommit{oid} headCommit{oid tree{oid} messageHeadline
         parents(first:1){totalCount nodes{oid}} signature{isValid wasSignedByGitHub}}}}}}`);
@@ -29,7 +39,7 @@ export async function readSquashSource({ group, prNumber, sourceHead, sourceRef,
   const pr = data?.pullRequest;
   const entry = pr?.mergeQueueEntry;
   const commit = entry?.headCommit;
-  check(trusted(response) && data.mergeQueue?.configuration?.mergeMethod === 'SQUASH'
+  check(trusted(response) && await effectiveQueueMethod(rules) === 'SQUASH'
     && pr?.number === prNumber && pr.state === 'OPEN' && pr.isDraft === false && pr.baseRefName === 'main'
     && pr.headRepository?.databaseId === repoId && sha(pr.headRefOid) && present(pr.headRefName)
     && (sourceHead === undefined || sourceHead === pr.headRefOid)
@@ -50,7 +60,7 @@ const originalRun = (run, number, base, head) => id(run?.id) && run.run_attempt 
   && repository(run.repository) && run.head_repository?.id === repoId
   && run.head_branch === branch(number, base) && run.head_sha === head;
 
-export async function captureSquashSource({ event, env, graphql }) {
+export async function captureSquashSource({ event, env, graphql, rules }) {
   const run = event.workflow_run;
   const match = /^gh-readonly-queue\/main\/pr-([1-9]\d*)-([a-f0-9]{40})$/u.exec(run?.head_branch ?? '');
   const number = Number(match?.[1]);
@@ -60,7 +70,7 @@ export async function captureSquashSource({ event, env, graphql }) {
     && id(Number(env.GITHUB_RUN_ID)) && event.action === 'requested' && id(number) && sha(base)
     && sha(run.head_sha) && originalRun(run, number, base, run.head_sha), 'original group run');
   const group = { base_ref: 'refs/heads/main', head_ref: 'refs/heads/' + run.head_branch, head_sha: run.head_sha, base_sha: base };
-  const read = () => readSquashSource({ group, prNumber: number, graphql });
+  const read = () => readSquashSource({ group, prNumber: number, graphql, rules });
   const binding = await read();
   check(isDeepStrictEqual(binding, await read()), 'entry changed during observation');
   return { version: 1, producer: Number(env.GITHUB_RUN_ID), revision: env.GITHUB_SHA, run: run.id, binding };
@@ -131,7 +141,7 @@ export async function verifySquashReview({ api, env, group, pr, tree, reconstruc
       if (current.data.repository.pullRequest?.mergeQueueEntry === null) return removedSource({ graphql, binding });
     }
     const live = await readSquashSource({ group, prNumber: number, sourceHead: pr.head.sha,
-      sourceRef: pr.head.ref, checkoutTree: tree, graphql });
+      sourceRef: pr.head.ref, checkoutTree: tree, graphql, rules: () => get(`${root}/rules/branches/main`) });
     check(isDeepStrictEqual(live, binding), 'entry differs from the original record');
     return null;
   };
