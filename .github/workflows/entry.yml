@@ -32,7 +32,7 @@ jobs:
             fi
           done
           cmp first.json second.json
-          jq -ce --arg group "$GROUP" --arg base "$base" --arg run "$SOURCE_RUN" --slurpfile commit commit.json 'select(.headRepository.databaseId == 1509955226 and .mergeQueueEntry.headCommit.oid == $group and .mergeQueueEntry.baseCommit.oid == $base and $commit[0].verified and $commit[0].sha==$group and $commit[0].parents==[$base]) | . + {run:$run,commit:$commit[0]}' first.json > evidence.json
+          jq -ce --arg group "$GROUP" --arg base "$base" --arg run "$SOURCE_RUN" --slurpfile commit commit.json 'select(.headRepository.databaseId == 1509955226 and .mergeQueueEntry.headCommit.oid == $group and .mergeQueueEntry.baseCommit.oid == $base and $commit[0].verified and $commit[0].sha==$group and ($commit[0].parents==[$base] or $commit[0].parents==[$base,.headRefOid])) | . + {run:$run,commit:$commit[0]}' first.json > evidence.json
           cat evidence.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
