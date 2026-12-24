@@ -7,19 +7,34 @@ on:
     branches: [main]
   push:
     branches: [main]
-permissions: {}
+permissions: {contents: read, actions: read, pull-requests: read}
 jobs:
   identity:
     name: queue-proof
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
+      - if: github.event_name == 'merge_group'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - if: github.event_name == 'merge_group'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - if: github.event_name == 'merge_group'
+        name: Verify source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sleep 25 && node lab.mjs
       - name: Record synthetic event identities
         shell: bash
         run: |
           set -eu
           jq -c '{action,before,after,source:.pull_request.head.sha,pr:.number,group:(.merge_group|if . then {base_sha,base_ref,head_sha,head_ref,fields:keys} else null end)}' "$GITHUB_EVENT_PATH"
           if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
-            sleep 25
             if jq -e '(.merge_group.head_commit.message // "") | contains("Fail once")' "$GITHUB_EVENT_PATH" >/dev/null && [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then exit 1; fi
           fi

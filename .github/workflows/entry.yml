@@ -13,30 +13,23 @@ jobs:
       pull-requests: read
       contents: read
     steps:
-      - name: Observe a locked entry on trusted main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Verify source
         env:
           GH_TOKEN: ${{ github.token }}
-          GROUP_REF: ${{ github.event.workflow_run.head_branch }}
-          GROUP: ${{ github.event.workflow_run.head_sha }}
-          SOURCE_RUN: ${{ github.event.workflow_run.id }}
-        shell: bash
-        run: |
-          set -eu
-          [[ "$GITHUB_REPOSITORY" == 'openlup/squash-queue-rehearsal' && "$GROUP_REF" =~ ^gh-readonly-queue/main/pr-([1-9][0-9]*)-([a-f0-9]{40})$ ]]
-          pr="${BASH_REMATCH[1]}"
-          base="${BASH_REMATCH[2]}"
-          for read in first second; do
-            gh api graphql -F n="$pr" -f query='query($n:Int!){repository(owner:"openlup", name:"squash-queue-rehearsal"){pullRequest(number:$n){number headRefName headRefOid headRepository{databaseId} mergeQueueEntry {id enqueuedAt headCommit{oid} baseCommit{oid}}}}}' --jq '.data.repository.pullRequest' > "$read.json"
-            if [[ "$read" == "first" ]]; then
-              gh api "repos/$GITHUB_REPOSITORY/commits/$GROUP" --jq '{sha,parents:[.parents[].sha],verified:.commit.verification.verified,tree:.commit.tree.sha}' > commit.json
-            fi
-          done
-          cmp first.json second.json
-          jq -ce --arg group "$GROUP" --arg base "$base" --arg run "$SOURCE_RUN" --slurpfile commit commit.json 'select(.headRepository.databaseId == 1509955226 and .mergeQueueEntry.headCommit.oid == $group and .mergeQueueEntry.baseCommit.oid == $base and $commit[0].verified and $commit[0].sha==$group and ($commit[0].parents==[$base] or $commit[0].parents==[$base,.headRefOid])) | . + {run:$run,commit:$commit[0]}' first.json > evidence.json
-          cat evidence.json
+        run: node lab.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: hashFiles('queue-source.json') != ''
         with:
           name: queue-source-${{ github.event.workflow_run.head_sha }}
-          path: evidence.json
+          path: queue-source.json
           if-no-files-found: error
           retention-days: 7
