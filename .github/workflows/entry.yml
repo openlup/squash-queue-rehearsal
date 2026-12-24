@@ -2,8 +2,8 @@ name: Entry evidence
 run-name: >-
   ${{ github.event.action }} PR-${{ github.event.number }} ${{ github.event.pull_request.head.sha }}
 on:
-  pull_request_target:
-    types: [enqueued, dequeued, auto_merge_enabled, auto_merge_disabled]
+  pull_request:
+    types: [enqueued]
     branches: [main]
 permissions: {}
 jobs:
@@ -15,4 +15,4 @@ jobs:
         shell: bash
         run: |
           set -eu
-          jq -c '{action,keys:keys,pr:.number,source:.pull_request.head.sha,updated:.pull_request.updated_at,source_repo:.pull_request.head.repo.id,queue:.merge_queue_entry,prqueue:.pull_request.merge_queue_entry,prkeys:(.pull_request|keys|map(select(test("queue|time|merge"))))}' "$GITHUB_EVENT_PATH"
+          jq -c '{action,fields:keys,pr:.number,source:.pull_request.head.sha,updated:.pull_request.updated_at,source_repo:.pull_request.head.repo.id,entry_id:.merge_queue_entry.id,prqueue:.pull_request.merge_queue_entry,prkeys:(.pull_request|keys|map(select(test("queue|time|merge"))))}' "$GITHUB_EVENT_PATH"
